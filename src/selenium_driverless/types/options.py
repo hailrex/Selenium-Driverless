@@ -50,6 +50,9 @@ class Options(metaclass=ABCMeta):
     def __init__(self) -> None:
 
         self._single_proxy = None
+        # apply ``single_proxy`` at launch (via --proxy-server + a local auth relay)
+        # instead of through the bundled extension, which Chrome 142+ can no longer load.
+        self._use_launch_proxy = True
         from selenium_driverless.utils.utils import IS_POSIX
         super().__init__()
 
@@ -264,16 +267,25 @@ class Options(metaclass=ABCMeta):
         """
         Set a single proxy to be applied.
 
+        Accepts either a URL (``scheme://user:pass@host:port``) or the plain
+        ``host:port:user:pass`` form.
+
         .. code-block:: python
 
             options = webdriver.ChromeOptions()
             options.single_proxy = "http://user1:passwrd1@example.proxy.com:5001/"
+            # or, equivalently:
+            options.single_proxy = "example.proxy.com:5001:user1:passwrd1"
+
+        By default this is applied at browser launch via ``--proxy-server`` plus a
+        small local relay that injects the credentials (see
+        :attr:`use_launch_proxy`). This needs **no extension**, so authenticated
+        proxies keep working on Chrome 142+, which removed ``--load-extension``
+        (`SeleniumBase#4053 <https://github.com/seleniumbase/SeleniumBase/issues/4053>`__).
 
         .. warning::
 
-            - Only supported when Chrome has been started with driverless or the extension at ``selenium_driverless/files/mv3_extension`` has been loaded into the browser.
-
-            - ``Socks5`` doesn't support authentication due to `crbug#1309413 <https://bugs.chromium.org/p/chromium/issues/detail?id=1309413>`__.
+            ``Socks5`` doesn't support authentication due to `crbug#1309413 <https://bugs.chromium.org/p/chromium/issues/detail?id=1309413>`__.
 
         """
 
@@ -329,6 +341,22 @@ class Options(metaclass=ABCMeta):
     @single_proxy.setter
     def single_proxy(self, proxy: str):
         self._single_proxy = proxy
+
+    @property
+    def use_launch_proxy(self) -> bool:
+        """
+        Apply :attr:`single_proxy` at browser launch via ``--proxy-server`` plus a
+        small local relay that injects credentials (extension-free, works on
+        Chrome 142+). Defaults to ``True``.
+
+        Set to ``False`` to fall back to the legacy extension-based proxy, which
+        only works on Chrome/Chromium that still support ``--load-extension``.
+        """
+        return self._use_launch_proxy
+
+    @use_launch_proxy.setter
+    def use_launch_proxy(self, value: bool) -> None:
+        self._use_launch_proxy = bool(value)
 
     @property
     def auto_clean_dirs(self) -> bool or None:

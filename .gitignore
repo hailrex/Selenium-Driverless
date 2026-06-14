@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# local test/helper scripts containing real proxy credentials
+test_proxy.py
+test_proxy2.py
+load_browser.py
+proxy_test_out.txt
+proxy_test2_out.txt

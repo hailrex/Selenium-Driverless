@@ -107,6 +107,7 @@ class Chrome:
         self._contexts: typing.Dict[str, Context] = {}
         self._temp_dir = tempfile.TemporaryDirectory(prefix="selenium_driverless_").name
         self._max_ws_size = max_ws_size
+        self._proxy_relay = None
 
         self._auth = {}
 
@@ -210,6 +211,9 @@ class Chrome:
                 self._options.arguments.append(f"--load-extension=" + ','.join(extension_paths))
             self._options._extension_paths = []
 
+            # set up a launch-time proxy (extension-free, works on Chrome 142+)
+            await self._setup_launch_proxy()
+
             if self._options.startup_url:
                 self._options.add_argument(self._options.startup_url)
             self._options._startup_url = None
@@ -303,7 +307,9 @@ class Chrome:
                     self._contexts[_id] = context
                     break
             await self.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
-            if self._options.single_proxy:
+            # ``single_proxy`` is applied at launch via ``_setup_launch_proxy`` (see above).
+            # The old extension-based path only runs as a fallback when launch-proxy is disabled.
+            if self._options.single_proxy and not self._options._use_launch_proxy:
                 await self.set_single_proxy(self._options.single_proxy)
             downloads_dir = self._options.downloads_dir
             if self._options.downloads_dir:
@@ -805,6 +811,13 @@ class Chrome:
             for _dir in dirs:
                 while os.path.isdir(_dir):
                     shutil.rmtree(_dir, ignore_errors=True)
+
+        if self._proxy_relay is not None:
+            try:
+                await self._proxy_relay.close()
+            except Exception as e:
+                EXC_HANDLER(e)
+            self._proxy_relay = None
 
         if self._started:
             start = time.perf_counter()
@@ -1313,6 +1326,44 @@ class Chrome:
         extension = await self.mv3_extension
         await extension.eval_async("await chrome.proxy.settings.set(arguments[0])",
                                    {"value": proxy_config, "scope": 'regular'}, unique_context=False)
+
+    async def _setup_launch_proxy(self):
+        """Configure a proxy at browser-launch time, without any extension.
+
+        This is the Chrome-142+ compatible proxy path. ``--proxy-server`` routes
+        traffic; for authenticated proxies a small local relay
+        (:class:`~selenium_driverless.scripts.proxy_relay.UpstreamProxyRelay`)
+        injects the credentials so no auth challenge ever reaches Chrome.
+        """
+        from selenium_driverless.scripts.proxy_relay import parse_proxy, UpstreamProxyRelay
+
+        proxy = self._options.single_proxy
+        if not (proxy and self._options._use_launch_proxy):
+            return
+
+        info = parse_proxy(proxy)
+        scheme = info["scheme"] or "http"
+        host, port = info["host"], info["port"]
+        user, passw = info["username"], info["password"]
+        if not host:
+            raise ValueError(f"proxy {proxy!r} is missing a host")
+
+        if user or passw:
+            if scheme.startswith("socks"):
+                raise NotImplementedError(
+                    "authenticated SOCKS proxies aren't supported (crbug#1309413); "
+                    "use an http(s) proxy or an unauthenticated socks proxy")
+            # start the local relay and point Chrome at it
+            self._proxy_relay = UpstreamProxyRelay(
+                upstream_host=host, upstream_port=port,
+                username=user, password=passw)
+            await self._proxy_relay.start()
+            self._options.add_argument(f"--proxy-server={self._proxy_relay.proxy_arg}")
+        else:
+            server = f"{host}:{port}" if port else host
+            if scheme and scheme != "http":
+                server = f"{scheme}://{server}"
+            self._options.add_argument(f"--proxy-server={server}")
 
     async def set_single_proxy(self, proxy: str, bypass_list=None):
         """
